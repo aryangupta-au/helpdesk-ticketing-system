@@ -1,0 +1,260 @@
+openapi: 3.0.3
+info:
+  title: Helpdesk Ticketing System API
+  version: 1.0.0
+  description: >
+    IT helpdesk API with role-based access (admin, agent, requester),
+    SLA tracking, comments with internal notes, categories and a
+    knowledge base. All seed data is fictional.
+servers:
+  - url: http://localhost:3000
+    description: Local development
+security:
+  - bearerAuth: []
+paths:
+  /api/health:
+    get:
+      summary: Health check (public)
+      security: []
+      responses: { '200': { description: Service is up } }
+  /api/auth/register:
+    post:
+      summary: Register a requester account (public)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name, email, password]
+              properties:
+                name: { type: string, example: Alex Morgan }
+                email: { type: string, format: email }
+                password: { type: string, minLength: 10 }
+                department: { type: string }
+      responses:
+        '201': { description: Account created, returns user and token }
+        '400': { $ref: '#/components/responses/BadRequest' }
+        '409': { description: Email already registered }
+  /api/auth/login:
+    post:
+      summary: Sign in (public, rate limited)
+      security: []
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [email, password]
+              properties:
+                email: { type: string, format: email, example: agent@helpdesk.example }
+                password: { type: string }
+      responses:
+        '200': { description: Returns user and bearer token }
+        '401': { description: Invalid email or password }
+        '429': { description: Too many login attempts }
+  /api/auth/me:
+    get:
+      summary: Current user
+      responses: { '200': { description: Signed-in user profile } }
+  /api/auth/change-password:
+    post:
+      summary: Change own password
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [currentPassword, newPassword]
+              properties:
+                currentPassword: { type: string }
+                newPassword: { type: string, minLength: 10 }
+      responses: { '200': { description: Password changed } }
+  /api/tickets:
+    get:
+      summary: List tickets (requesters see only their own)
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { $ref: '#/components/schemas/TicketStatus' } }
+        - { name: priority, in: query, schema: { $ref: '#/components/schemas/Priority' } }
+        - { name: categoryId, in: query, schema: { type: string } }
+        - { name: assigneeId, in: query, schema: { type: string } }
+        - { name: unassigned, in: query, schema: { type: boolean } }
+        - { name: sla, in: query, schema: { type: string, enum: [on_track, at_risk, breached, met] } }
+        - { name: sort, in: query, schema: { type: string, enum: [newest, oldest, slaDue, priority] } }
+        - { name: page, in: query, schema: { type: integer, minimum: 1 } }
+        - { name: pageSize, in: query, schema: { type: integer, minimum: 1, maximum: 100 } }
+      responses: { '200': { description: Paginated ticket list } }
+    post:
+      summary: Create a ticket
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, description, categoryId]
+              properties:
+                title: { type: string, minLength: 5, maxLength: 140 }
+                description: { type: string, minLength: 10 }
+                categoryId: { type: string }
+                priority: { $ref: '#/components/schemas/Priority' }
+      responses: { '201': { description: Ticket created with SLA due time } }
+  /api/tickets/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string }, description: Ticket id or HD- reference }
+    get:
+      summary: Ticket detail with comments (internal notes are staff-only)
+      responses: { '200': { description: Ticket detail }, '403': { description: Not your ticket }, '404': { description: Not found } }
+    patch:
+      summary: Update ticket (status/priority/assignment are staff-only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                description: { type: string }
+                categoryId: { type: string }
+                status: { $ref: '#/components/schemas/TicketStatus' }
+                priority: { $ref: '#/components/schemas/Priority' }
+                assigneeId: { type: string, nullable: true }
+      responses:
+        '200': { description: Updated ticket }
+        '422': { description: Illegal status transition }
+    delete:
+      summary: Delete a ticket (admin only)
+      responses: { '200': { description: Deleted }, '403': { description: Admins only } }
+  /api/tickets/{id}/comments:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    post:
+      summary: Add a public reply or internal note (internal is staff-only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [body]
+              properties:
+                body: { type: string }
+                internal: { type: boolean, default: false }
+      responses: { '201': { description: Comment created } }
+  /api/categories:
+    get:
+      summary: List categories with ticket counts
+      responses: { '200': { description: Category list } }
+    post:
+      summary: Create a category (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [name]
+              properties:
+                name: { type: string }
+                description: { type: string }
+                defaultPriority: { $ref: '#/components/schemas/Priority' }
+      responses: { '201': { description: Category created } }
+  /api/categories/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    delete:
+      summary: Delete an unused category (admin only)
+      responses: { '200': { description: Deleted } }
+  /api/users:
+    get:
+      summary: User directory for assignment (staff only)
+      parameters:
+        - { name: role, in: query, schema: { type: string, enum: [admin, agent, requester] } }
+      responses: { '200': { description: User list without password hashes } }
+  /api/users/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string } }
+    patch:
+      summary: Change a user's role or active flag (admin only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              properties:
+                role: { type: string, enum: [admin, agent, requester] }
+                active: { type: boolean }
+      responses: { '200': { description: Updated user } }
+  /api/articles:
+    get:
+      summary: List knowledge-base articles (drafts are staff-only)
+      parameters:
+        - { name: search, in: query, schema: { type: string } }
+        - { name: tag, in: query, schema: { type: string } }
+        - { name: status, in: query, schema: { type: string, enum: [draft, published] } }
+        - { name: categoryId, in: query, schema: { type: string } }
+      responses: { '200': { description: Paginated articles } }
+    post:
+      summary: Create an article (staff only)
+      requestBody:
+        required: true
+        content:
+          application/json:
+            schema:
+              type: object
+              required: [title, body]
+              properties:
+                title: { type: string }
+                body: { type: string }
+                status: { type: string, enum: [draft, published] }
+                categoryId: { type: string }
+                tags: { type: array, items: { type: string } }
+      responses: { '201': { description: Article created } }
+  /api/articles/{id}:
+    parameters:
+      - { name: id, in: path, required: true, schema: { type: string }, description: Article id or slug }
+    get:
+      summary: Get one article by id or slug
+      responses: { '200': { description: Article }, '404': { description: Not found or draft } }
+    patch:
+      summary: Update an article (staff only)
+      responses: { '200': { description: Updated article } }
+    delete:
+      summary: Delete an article (admin only)
+      responses: { '200': { description: Deleted } }
+  /api/dashboard:
+    get:
+      summary: Dashboard statistics (staff see all tickets, requesters see their own)
+      responses: { '200': { description: Totals, breakdowns, SLA states and agent workload } }
+components:
+  securitySchemes:
+    bearerAuth:
+      type: http
+      scheme: bearer
+      bearerFormat: JWT
+  schemas:
+    Priority:
+      type: string
+      enum: [critical, high, medium, low]
+    TicketStatus:
+      type: string
+      enum: [new, open, in_progress, waiting_on_requester, resolved, closed]
+  responses:
+    BadRequest:
+      description: Validation error
+      content:
+        application/json:
+          schema:
+            type: object
+            properties:
+              error:
+                type: object
+                properties:
+                  code: { type: string, example: bad_request }
+                  message: { type: string }
